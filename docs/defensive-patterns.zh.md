@@ -31,3 +31,5 @@
 ## 用 unlink 删除链接形态的路径
 
 可能是符号链接或 Windows junction 的路径，应先用 `lstatSync().isSymbolicLink()` 判断，再用 `unlinkSync` 删除：unlink 只删除链接本身并拒绝真实目录，因此绝不会跟随链接进入其目标。Windows 上对 junction 调用 `rmSync(link)` 会抛 `ERR_FS_EISDIR`；递归删除可能穿过 junction 进入其目标。真实目录才使用带 `recursive` 的 `rmSync`。
+
+递归删除前，应根据最近既有父目录的规范路径验证包含关系；解析父目录能拦截带符号链接的祖先，同时不跟随最终链接（[原理](../.agents/notes/implemented/bug-fix/2026-08-15-canonical-release-pack-deletion-target.md)）。

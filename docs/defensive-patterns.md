@@ -31,3 +31,5 @@ Spawned commands get a scrubbed env (drop `*KEY*`/`*SECRET*`/`*TOKEN*`/`*PASSWOR
 ## Unlink link-shaped paths
 
 A path that may be a symlink or Windows junction is removed with `lstatSync().isSymbolicLink()` then `unlinkSync`: unlink deletes only the link and refuses a real directory, so it never follows the link into its target. Windows `rmSync(link)` throws `ERR_FS_EISDIR` on a junction; recursive deletion may descend through one into its target. Reserve recursive `rmSync` for known real directories.
+
+Before recursive deletion, validate containment against the canonical nearest existing parent; resolving the parent catches symlinked ancestors without following a final link ([rationale](../.agents/notes/implemented/bug-fix/2026-08-15-canonical-release-pack-deletion-target.md)).

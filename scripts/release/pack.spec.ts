@@ -1,7 +1,7 @@
 /** Destructive release-output paths are rejected before repository files are touched. */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -70,6 +70,35 @@ describe('release pack output safety', () => {
       expect(`${result.stdout}\n${result.stderr}`).toMatch(/must not delete the repository root or one of its ancestors/u)
     }
     finally {
+      rmSync(container, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a symlinked output ancestor that resolves deletion to the repository root', () => {
+    const container = mkdtempSync(join(tmpdir(), 'dsh-release-pack-symlink-'))
+    const root = join(container, 'repository')
+    const parentLink = join(root, 'parent-link')
+    const sentinel = join(root, 'repository-sentinel')
+    writeVendorFixture(root)
+    writeFileSync(sentinel, 'must survive\n')
+    symlinkSync(container, parentLink, process.platform === 'win32' ? 'junction' : 'dir')
+
+    try {
+      const result = spawnSync(process.execPath, [
+        tsxCli,
+        packScript,
+        '--family',
+        'vendor',
+        '--out',
+        join('parent-link', 'repository'),
+      ], { cwd: root, encoding: 'utf8' })
+
+      expect(result.status).not.toBe(0)
+      expect(existsSync(sentinel)).toBe(true)
+      expect(`${result.stdout}\n${result.stderr}`).toMatch(/must not delete the repository root/u)
+    }
+    finally {
+      if (existsSync(parentLink)) unlinkSync(parentLink)
       rmSync(container, { recursive: true, force: true })
     }
   })

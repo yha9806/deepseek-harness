@@ -7,8 +7,8 @@
  * ([rationale](../../.agents/notes/implemented/process/2026-08-10-npm-release-sequences.md)).
  */
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { releaseFamily, tarballName, type ReleaseFamily, type ReleaseMember } from './families.ts'
 import { isEntry, run } from './process.ts'
@@ -21,6 +21,27 @@ const DEFAULT_OUTPUT = 'dist/npm'
 function containsPath(parent: string, path: string): boolean {
   const child = relative(parent, path)
   return child === '' || !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`)
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+}
+
+/** Resolve symlinks in existing ancestors without following the final entry. */
+function canonicalDeletionTarget(path: string): string {
+  let ancestor = dirname(path)
+  const suffix = [basename(path)]
+  while (true) {
+    try {
+      return resolve(realpathSync(ancestor), ...suffix)
+    } catch (error) {
+      if (!isMissing(error)) throw error
+      const parent = dirname(ancestor)
+      if (parent === ancestor) throw error
+      suffix.unshift(basename(ancestor))
+      ancestor = parent
+    }
+  }
 }
 
 /**
@@ -51,7 +72,10 @@ function main(): void {
   const family = releaseFamily(values.family)
   const root = process.cwd()
   const destination = resolve(root, values.out ?? DEFAULT_OUTPUT)
-  if (containsPath(destination, root)) {
+  if (
+    containsPath(destination, root)
+    || containsPath(canonicalDeletionTarget(destination), realpathSync(root))
+  ) {
     throw new Error(`release pack output must not delete the repository root or one of its ancestors: ${destination}`)
   }
   const members = family.publishOrder(family.members(root))
