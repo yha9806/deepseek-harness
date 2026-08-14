@@ -8,7 +8,7 @@
  */
 
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { releaseFamily, tarballName, type ReleaseFamily, type ReleaseMember } from './families.ts'
 import { isEntry, run } from './process.ts'
@@ -16,6 +16,12 @@ import { PUBLISH_ORDER_FILE, tarballFiles } from './tarball.ts'
 
 /** Where pack output lands when `--out` is omitted. */
 const DEFAULT_OUTPUT = 'dist/npm'
+
+/** Whether `parent` is `path` itself or one of its filesystem ancestors. */
+function containsPath(parent: string, path: string): boolean {
+  const child = relative(parent, path)
+  return child === '' || !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`)
+}
 
 /**
  * Pack one member and check what its tarball carries.
@@ -45,6 +51,9 @@ function main(): void {
   const family = releaseFamily(values.family)
   const root = process.cwd()
   const destination = resolve(root, values.out ?? DEFAULT_OUTPUT)
+  if (containsPath(destination, root)) {
+    throw new Error(`release pack output must not delete the repository root or one of its ancestors: ${destination}`)
+  }
   const members = family.publishOrder(family.members(root))
   family.verifyVersions(members)
 
