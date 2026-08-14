@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-08-14-subagent-inherits-latest-used-route.md
+2026-08-14-subagent-inherits-latest-used-route.md: b243355ca1816914b52af707b3abf0948ebca0ac
+2026-08-14-subagent-inherits-latest-used-route.zh.md: 3a776c745539613fb74fdc7cc6803260b668cd79

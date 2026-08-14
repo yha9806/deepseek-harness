@@ -32,9 +32,9 @@ async function mountInvariants(ctx: Context): Promise<void> {
  * The parent is a real config agent; the spawn provider creates a real child
  * agent on the same context and we assert its output.
  */
-async function setup(script: Script) {
+async function setup(script: Script, defaultMaxTokens?: number) {
   const ctx = new Context()
-  const adapter = new MockAdapter(script)
+  const adapter = new MockAdapter(script, undefined, defaultMaxTokens)
   await mountAgentLoopTestDependencies(ctx)
   await mountInvariants(ctx)
   await ctx.plugin(AgentLoop, { agents: [] })
@@ -260,6 +260,77 @@ describe('dsh-subagent-spawn-in-process', () => {
     expect(child.session.header.cwd).toBe('/tmp/parent-workspace')
     await run.dispose()
     await parentHandle.dispose()
+  })
+
+  it('inherits the latest request route the parent actually used', async () => {
+    const { ctx, parent, adapter } = await setup([
+      textResponse('parent answer'),
+      textResponse('child answer'),
+    ])
+    ctx.llm.registerAdapter(['switched'], adapter)
+    ctx.on('agent/request', async ({ agent }, next) => {
+      const config = await next()
+      return agent === parent
+        ? { ...config, provider: 'switched', model: 'live-model', maxTokens: 4_096 }
+        : config
+    })
+
+    parent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'switch this parent request' }],
+      source: { kind: 'user' },
+    }))
+    await parent.whenIdle()
+    expect(parent.session.requestHeader()?.config).toMatchObject({
+      provider: 'switched',
+      model: 'live-model',
+      maxTokens: 4_096,
+    })
+
+    const run = await start(ctx, 'spawn', {
+      prompt: [{ type: 'text', text: 'inherit the live route' }],
+      parent,
+    })
+    await run.result
+    expect(ctx.agents.get(run.id)?.options).toMatchObject({
+      provider: 'switched',
+      model: 'live-model',
+      maxTokens: 4_096,
+    })
+    expect(adapter.requests[1]).toMatchObject({
+      provider: 'switched',
+      model: 'live-model',
+      maxTokens: 4_096,
+    })
+    await run.dispose()
+  })
+
+  it('rematerializes an adapter-owned maxTokens default for the child', async () => {
+    const { ctx, parent } = await setup([
+      textResponse('parent answer'),
+      textResponse('child answer'),
+    ], 8_192)
+    parent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'establish the parent request header' }],
+      source: { kind: 'user' },
+    }))
+    await parent.whenIdle()
+    expect(parent.session.requestHeader()).toMatchObject({
+      config: { maxTokens: 8_192 },
+      adapterDefaults: { maxTokens: true },
+    })
+
+    const run = await start(ctx, 'spawn', {
+      prompt: [{ type: 'text', text: 'inherit without pinning the default' }],
+      parent,
+    })
+    await run.result
+    const child = ctx.agents.get(run.id)
+    expect(child?.options.maxTokens).toBeUndefined()
+    expect(child?.session.requestHeader()).toMatchObject({
+      config: { maxTokens: 8_192 },
+      adapterDefaults: { maxTokens: true },
+    })
+    await run.dispose()
   })
 
   it('uses request.agentOptions.model when the parent has no model of its own', async () => {

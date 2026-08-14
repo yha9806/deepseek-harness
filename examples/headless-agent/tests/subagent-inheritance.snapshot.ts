@@ -1,6 +1,6 @@
 /**
- * Assembled-app regression: a parent-only read-only override is seeded into
- * its child log and confines a real write under a wider deployment default.
+ * Assembled-app regression: a parent's latest request route and read-only
+ * override reach its child, confining a real write under a wider default.
  */
 
 import { readFile, readdir, writeFile } from 'node:fs/promises'
@@ -92,6 +92,9 @@ describe('parent-only override inheritance snapshot', () => {
         const childRecords = child.trimEnd().split('\n').map(
           line => JSON.parse(line) as Record<string, unknown>,
         )
+        expect(childRecords.find(record => record.type === 'request/header')).toMatchObject({
+          data: { header: { config: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } } },
+        })
         expect(childRecords[1]).toMatchObject({
           type: 'sandbox/mode',
           seq: 0,

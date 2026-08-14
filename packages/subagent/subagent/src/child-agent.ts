@@ -57,9 +57,11 @@ export function resolveChildDepth(parent: Agent, maxDepth: number | undefined): 
 }
 
 /**
- * Resolve the child's `AgentOptions`: the parent's provider/model/maxTokens
- * route unless the request overrides it, stamped with the child's own
- * delegation depth.
+ * Resolve the child's `AgentOptions`: the parent's latest logged request
+ * configuration, falling back to its creation options before the first
+ * request, unless the child request overrides it. Stamp the child's own
+ * delegation depth last. Adapter-owned `maxTokens` defaults stay omitted so
+ * the child's selected route materializes its own default.
  * @param parent - the delegating parent whose route the child inherits.
  * @param requested - per-child overrides, if any.
  * @param childDepth - the resolved delegation depth to stamp.
@@ -70,9 +72,15 @@ export function resolveChildAgentOptions(
   requested: AgentOptions | undefined,
   childDepth: number,
 ): AgentOptions {
-  const parentProvider = parent.options.provider
-  const parentModel = parent.options.model
-  const parentMaxTokens = parent.options.maxTokens
+  const parentHeader = parent.session.requestHeader()
+  const parentConfig = parentHeader?.config
+  const parentProvider = parentConfig?.provider ?? parent.options.provider
+  const parentModel = parentConfig?.model ?? parent.options.model
+  // Adapter defaults belong to the resolved route. Omitting one here lets the
+  // child's adapter materialize it again instead of promoting it to an explicit cap.
+  const parentMaxTokens = parentHeader?.adapterDefaults?.maxTokens === true
+    ? undefined
+    : parentConfig?.maxTokens ?? parent.options.maxTokens
   return {
     ...parentProvider !== undefined ? { provider: parentProvider } : {},
     ...parentModel !== undefined ? { model: parentModel } : {},

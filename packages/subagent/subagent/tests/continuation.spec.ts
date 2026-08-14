@@ -239,6 +239,43 @@ describe('SubagentRuntime.startContinuable', () => {
     expect(loaded.meta.origin).toBe('subagent')
   })
 
+  it('snapshots the latest parent request route for creation and cold resume', async () => {
+    const { ctx, parent, adapter } = await setup([
+      textResponse('parent answer'),
+      textResponse('initial child answer'),
+      textResponse('resumed child answer'),
+    ])
+    ctx.llm.registerAdapter(['switched'], adapter)
+    ctx.on('agent/request', async ({ agent }, next) => {
+      const config = await next()
+      return agent === parent
+        ? { ...config, provider: 'switched', model: 'live-model', maxTokens: 4_096 }
+        : config
+    })
+
+    parent.followup(createUserMessage({
+      content: message('switch this parent request'),
+      source: { kind: 'user' },
+    }))
+    await parent.whenIdle()
+    parkParent(ctx, parent)
+
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await waitNoActivation(ctx, started.childId)
+    const loaded = await ctx.sessionPersistence.load(started.childId)
+    expect(loaded.events.find(event => event.type === 'subagent/descriptor')?.data)
+      .toMatchObject({ agentProvider: 'switched', agentModel: 'live-model' })
+    expect(adapter.requests[1]).toMatchObject({
+      provider: 'switched',
+      model: 'live-model',
+      maxTokens: 4_096,
+    })
+
+    await followup(ctx, parent, started.childId, message('resume on the same route'))
+    await waitNoActivation(ctx, started.childId)
+    expect(adapter.requests[2]).toMatchObject({ provider: 'switched', model: 'live-model' })
+  })
+
   it('rolls the child back completely when the caller signal aborts before acceptance', async () => {
     const { ctx, parent } = await setup([textResponse('unused')])
     const controller = new AbortController()

@@ -1,5 +1,6 @@
 /**
- * Loader fixture that resumes the seeded read-only parent before CLI dispatch.
+ * Loader fixture that resumes the seeded read-only parent and selects its live
+ * request route before CLI dispatch.
  * @module subagent-inheritance-agent
  */
 
@@ -20,6 +21,10 @@ export async function apply(ctx: Context): Promise<void> {
   const handle = await ctx.agents.resume({
     resumeSessionId: 'subagent-inheritance-parent' as SessionId,
     agentOptions: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+  })
+  ctx.on('agent/request', async ({ agent }, next) => {
+    const config = await next()
+    return agent === handle.agent ? { ...config, model: 'deepseek-v4-pro' } : config
   })
   ctx.effect(() => () => handle.dispose(), 'subagent-inheritance-agent.handle')
 }
