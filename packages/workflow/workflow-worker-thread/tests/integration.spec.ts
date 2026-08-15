@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -30,7 +30,7 @@ async function mountInvariants(ctx: Context): Promise<void> {
  * cannot give — the MessageChannel suite fakes the host, and the host suite
  * stubs the subagent seam.
  */
-async function setup(script: Script) {
+async function setup(script: Script, config: { maxConcurrentAgents?: number } = {}) {
   const ctx = new Context()
   const adapter = new MockAdapter(script)
   await mountAgentLoopTestDependencies(ctx)
@@ -38,13 +38,56 @@ async function setup(script: Script) {
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(spawn, { providerName: 'spawn' })
-  await ctx.plugin(WorkerThreadWorkflowEngine, {})
+  await ctx.plugin(WorkerThreadWorkflowEngine, config)
   ctx.llm.registerAdapter(['mock'], adapter)
   const parent = ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
   return { ctx, parent, adapter }
 }
 
 describe('dsh-workflow-worker-thread over the real in-process stack', () => {
+  it('keeps a local child in its workflow slot until the session flush completes', async () => {
+    const { ctx, parent } = await setup([
+      textResponse('first'),
+      textResponse('second'),
+    ], { maxConcurrentAgents: 1 })
+    const flushEntered = Promise.withResolvers<undefined>()
+    const releaseFlush = Promise.withResolvers<undefined>()
+    const childStarts: string[] = []
+    ctx.on('session/flush', (session) => {
+      if (session.header.parentSession === undefined) return
+      flushEntered.resolve(undefined)
+      return releaseFlush.promise
+    })
+    ctx.on('workflow/agent-start', (_info, agent) => { childStarts.push(agent.childId) })
+
+    const run = ctx.workflowEngine.start({
+      meta: { name: 'flush-backpressure', description: 'local child durability bounds slot reuse' },
+      script: "return await parallel([() => agent('first'), () => agent('second')])",
+      parent,
+    })
+    try {
+      const firstBoundary = await Promise.race([
+        flushEntered.promise.then(() => 'flush' as const),
+        run.result.then(() => 'result' as const),
+      ])
+      expect(firstBoundary).toBe('flush')
+      await vi.waitFor(() => { expect(childStarts).toHaveLength(1) })
+      await new Promise(resolve => setTimeout(resolve, 25))
+      expect(childStarts).toHaveLength(1)
+
+      releaseFlush.resolve(undefined)
+      await expect(run.result).resolves.toMatchObject({
+        stopReason: 'completed',
+        value: ['first', 'second'],
+        agentsStarted: 2,
+      })
+      expect(childStarts).toHaveLength(2)
+    } finally {
+      releaseFlush.resolve(undefined)
+      await run.dispose()
+    }
+  })
+
   it('runs a two-stage workflow: a plain child, then a schema child through the structured runtime', async () => {
     const { ctx, parent } = await setup([
       textResponse('the file list is a.ts'),

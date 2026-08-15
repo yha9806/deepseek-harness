@@ -388,8 +388,17 @@ export class WorkerRun implements WorkflowRun {
     // callback itself runs in a later microtask, ChildStarted is still posted
     // first even for an already-settled scripted provider.
     const forwardResult = run.result.then<() => void, () => void>(
-      (result) => {
+      async (result) => {
         try {
+          // A local child owns a live Session whose persistence write-behind may
+          // still retain copied events. Hold the worker slot until that session
+          // reaches its durability barrier: otherwise a fast workflow can
+          // retire hundreds of result-sized sessions faster than persistence
+          // drains them, multiplying memory even though execution concurrency
+          // itself remains bounded. Remote providers expose no local session.
+          if (run.localAgent !== undefined) {
+            await run.localAgent.ctx.sessions.flush(run.localAgent.session)
+          }
           const snapshot = snapshotJsonValue<ChildResult>({
             output: result.output,
             ...result.structured !== undefined ? { structured: result.structured } : {},

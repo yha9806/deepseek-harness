@@ -46,6 +46,8 @@ For each `agent()` call:
 4. If start fulfills while the workflow still admits work, the host records the run, observes `result`, then sends `child-started`. Even an already-settled result is forwarded afterward, preserving start-before-result order.
 5. The worker emits paired `workflow/agent-start` and `workflow/agent-end` narration and requests child disposal after collection.
 
+After a local result settles, the host awaits that child's session flush before snapshotting and forwarding the result. The workflow slot therefore bounds local persistence write-behind as well as execution; providers without `localAgent` are unchanged, and a flush rejection is an infrastructure result failure.
+
 Provider starts are tracked separately from published children. If cancellation, worker death, or normal workflow settlement closes admission while a start is pending, the shared signal aborts it. A provider that nevertheless fulfills after closure is disposed by the host and never announced to the worker.
 
 ## Value boundary
@@ -119,6 +121,7 @@ Append-only; newly visible content follows the reusable request prefix and does 
 
 - **The worker/vm is not a security boundary** — model-written code can escape `node:vm` and reach the worker's process authority; a hostile-code deployment needs a separate-process or container engine.
 - **One worker thread is paid per run** — there is no pool, warm runtime, or cross-run script cache.
+- **Local result latency includes session durability** — a slow persistence backend holds the corresponding workflow slot until its child flush completes.
 - **No ambient timers, filesystem, or network are injected, but escaped code can still reach Node** — the missing globals are portability API, not containment.
 - **Termination can only report host-observed starts** — `agentsStarted` excludes worker-side calls still queued behind concurrency when a forced termination makes them unknowable.
 - **Cross-realm errors fail `instanceof Error` inside scripts** — workflow authors must branch on stable fields such as `name` and `code`.
