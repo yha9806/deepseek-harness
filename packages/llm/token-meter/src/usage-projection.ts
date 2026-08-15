@@ -97,12 +97,14 @@ interface ContextPressureState {
 /**
  * Token-meter's session projection unit.
  *
- * Usage chunks provide an early sample that survives a later request failure;
- * an assistant message provides the final sample for the same turn/step. A
- * repeated sample replaces that step's earlier value instead of double
- * counting it. The single `last` slot relies on the session-log invariant
- * that usage reports for one turn/step are adjacent: once a later step begins,
- * a legal log never reports usage for an earlier step again.
+ * Usage chunks provide an early sample that remains billed when an attempt
+ * fails; an assistant message replaces the current attempt's sample instead
+ * of double counting it. A finish with an `error` or `aborted` reason closes
+ * that attempt, so a retry under the same turn/step adds a new sample.
+ * Compaction summary usage adds an independent call without changing the current
+ * attempt. The single `last` slot relies on session-log ordering: samples for
+ * one attempt are adjacent, and a legal log never returns to a closed attempt
+ * or earlier step.
  */
 export const tokenUsageProjectionDefinition:
 ProjectionDefinition<'tokenUsage', TokenUsageState> = {
@@ -110,6 +112,20 @@ ProjectionDefinition<'tokenUsage', TokenUsageState> = {
   schema: projectionSchema,
   init: () => ({ totals: zeroBuckets(), last: null }),
   apply: (state, event) => {
+    if (event.type === 'compaction/summary' && event.data.usage !== undefined) {
+      return {
+        totals: addReplacing(state.totals, undefined, bucketsFrom(event.data.usage)),
+        last: state.last,
+      }
+    }
+
+    if (event.type === 'assistant/chunk' && event.data.chunk.type === 'finish'
+      && (event.data.chunk.reason.kind === 'error' || event.data.chunk.reason.kind === 'aborted')) {
+      return state.last?.turn === event.data.turn && state.last.step === event.data.step
+        ? { ...state, last: null }
+        : state
+    }
+
     let turn: number
     let step: number
     let usage: TokenUsage
@@ -136,7 +152,7 @@ ProjectionDefinition<'tokenUsage', TokenUsageState> = {
     }
   },
   view: state => state.totals,
-  stateVersion: 1,
+  stateVersion: 2,
 }
 
 /**
@@ -150,8 +166,9 @@ ProjectionDefinition<'tokenUsage', TokenUsageState> = {
  *
  * `pressureTokens` is prompt-side only, so it holds still while a turn streams
  * and steps forward once the next request reports its usage. Because nothing
- * but a request reports usage, it also cannot see a compaction: the fold
- * therefore carries a running surface total alongside it and publishes
+ * but a loop request supplies an occupancy sample, compaction's summarizer
+ * usage does not update pressure: the fold therefore carries a running
+ * surface total alongside it and publishes
  * `projectedTokens` — the sample plus the surface's signed movement since it
  * was taken — so occupancy answers for the next request rather than the last
  * one. The total rides {@link foldSurfaceProjection}, so the state stays O(1)

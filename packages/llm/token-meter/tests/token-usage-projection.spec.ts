@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { FinishReason, TokenUsage } from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -45,6 +45,19 @@ function usageChunk(
   }).seq
 }
 
+function finishChunk(
+  session: Session,
+  reason: FinishReason,
+  turn: number,
+  step: number,
+): number {
+  return session.append('assistant/chunk', {
+    turn,
+    step,
+    chunk: { type: 'finish', reason },
+  }).seq
+}
+
 function finalUsage(
   session: Session,
   usage: TokenUsage,
@@ -76,7 +89,13 @@ const projected = (ctx: Context, session: Session): TokenUsageProjection => {
  * replaced span from the measurement service's own nodes and log the
  * shadow-price event directly before the replace.
  */
-function appendSummaryMeter(ctx: Context, session: Session, start: number, end: number): void {
+function appendSummaryMeter(
+  ctx: Context,
+  session: Session,
+  start: number,
+  end: number,
+  usage?: TokenUsage,
+): void {
   const nodes = ctx.tokenMeter.measure(session).nodes
   const startIdx = nodes.findIndex(node => node.seq === start)
   const endIdx = nodes.findIndex(node => node.seq === end)
@@ -89,6 +108,7 @@ function appendSummaryMeter(ctx: Context, session: Session, start: number, end: 
     shadowedTokenCount: shadowed.reduce((total, node) => total + node.tokens, 0),
     provider: 'mock',
     model: 'mock',
+    ...usage === undefined ? {} : { usage },
   })
 }
 
@@ -218,6 +238,102 @@ describe('tokenUsage session projection', () => {
     expect(projected(ctx, session)).toEqual({
       uncachedInputTokens: 12,
       outputTokens: 3,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    })
+  })
+
+  it('adds compaction usage without replacing earlier request usage', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    const source = usageChunk(session, { inputTokens: 12, outputTokens: 3 }, 1, 1)
+    finalUsage(session, { inputTokens: 12, outputTokens: 3 }, 1, 1, [source])
+    const before = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'before compaction' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+
+    appendSummaryMeter(ctx, session, before.seq, before.seq, {
+      inputTokens: 7,
+      outputTokens: 1,
+      cacheReadTokens: 2,
+      cacheWriteTokens: 3,
+    })
+
+    expect(projected(ctx, session)).toEqual({
+      uncachedInputTokens: 19,
+      outputTokens: 4,
+      cacheReadTokens: 2,
+      cacheWriteTokens: 3,
+    })
+  })
+
+  it.each([
+    ['error', {
+      kind: 'error',
+      failure: { message: 'retry this request', code: 'TRANSPORT' },
+    }],
+    ['aborted', {
+      kind: 'aborted',
+      failure: { message: 'retry this request', code: 'ABORTED' },
+    }],
+  ] as const)('adds usage for an %s attempt and its retry within one step', async (_kind, finishReason) => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    usageChunk(session, { inputTokens: 3, outputTokens: 2 }, 1, 1)
+    finishChunk(session, finishReason, 1, 1)
+    const retriedUsage = usageChunk(session, { inputTokens: 5, outputTokens: 4 }, 1, 1)
+    const retriedFinish = finishChunk(session, { kind: 'stop' }, 1, 1)
+    finalUsage(session, { inputTokens: 5, outputTokens: 4 }, 1, 1, [retriedUsage, retriedFinish])
+
+    expect(projected(ctx, session)).toEqual({
+      uncachedInputTokens: 8,
+      outputTokens: 6,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    })
+  })
+
+  it('emits no usage change for a failed request without a usage sample', async () => {
+    const { ctx, session } = await harness()
+    const changes: unknown[] = []
+    ctx.sessionProjections.onChanged((_session, key, value) => {
+      if (key === 'tokenUsage') changes.push(value)
+    })
+    startStep(session, 1, 1)
+    finishChunk(session, {
+      kind: 'error',
+      failure: { message: 'request failed before usage', code: 'TRANSPORT' },
+    }, 1, 1)
+
+    expect(projected(ctx, session)).toEqual(ZERO)
+    expect(changes).toHaveLength(0)
+  })
+
+  it('refolds version 1 usage checkpoints under the current semantics', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    usageChunk(session, { inputTokens: 8, outputTokens: 2 }, 1, 1)
+    const stale = ctx.sessionProjections.checkpoint(session)
+    const staleUsage = stale.tokenUsage
+    if (staleUsage === undefined) throw new Error('tokenUsage checkpoint is not registered')
+    stale.tokenUsage = {
+      ...staleUsage,
+      ver: 1,
+      val: {
+        totals: {
+          uncachedInputTokens: 99,
+          outputTokens: 99,
+          cacheReadTokens: 99,
+          cacheWriteTokens: 99,
+        },
+        last: null,
+      },
+    }
+
+    expect(ctx.sessionProjections.restore(stale, session.events, 0).snapshot.values.tokenUsage).toEqual({
+      uncachedInputTokens: 8,
+      outputTokens: 2,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
     })

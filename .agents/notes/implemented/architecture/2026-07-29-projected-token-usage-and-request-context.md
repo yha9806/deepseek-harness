@@ -12,9 +12,9 @@ Context occupancy needs a numerator and a denominator that no existing surface c
 
 ## Decision
 
-Both values are ordinary durable session-projection state. `@deepseek-ai/dsh-token-meter` registers two units when `ctx.sessionProjections` is present.
+Both values are ordinary durable session-projection state. `@deepseek-ai/dsh-token-meter` registers `tokenUsage` and `contextPressure` when `ctx.sessionProjections` is present.
 
-`tokenUsage` folds the complete durable log into uncached input, output, cache-read, and cache-write buckets. An `assistant/chunk` usage sample survives a later failed request; an `assistant/message` usage value for the same `(turn, step)` replaces the earlier sample instead of double-counting it. Reasoning stays an output subdivision. Compaction and surface replacement do not erase earlier billing.
+`tokenUsage` folds the complete durable log into uncached input, output, cache-read, and cache-write buckets. Within one request attempt, an `assistant/message` usage value replaces earlier `assistant/chunk` usage instead of double-counting it. A finish with an `error` or `aborted` reason settles that attempt, so a retry under the same `(turn, step)` adds another call. `compaction/summary.usage` adds the independent summarization call without changing the current request sample. Reasoning stays an output subdivision, and surface replacement does not erase earlier billing.
 
 `contextPressure` carries optional `pressureTokens` — the newest provider-reported prompt size, summing uncached input plus cache reads and writes, excluding output — and optional `contextWindow` from the newest `request/context` record. Neither field is synthesized before its source exists.
 
@@ -22,7 +22,7 @@ Both values are ordinary durable session-projection state. `@deepseek-ai/dsh-tok
 
 Capacity deliberately stays out of `EpochHeader`. That type is the reconstruction contract — what a request was built from — and `headerEquals` compares it field-wise to decide whether a snapshot is a real `change`. Capacity is adapter metadata describing a route, so placing it there would let a capacity change masquerade as a request-envelope change and would drag it into the loop's reconstruction invariant.
 
-Both units ride the standard projection lifecycle: history tail baselines, `session/projection` live frames, higher-seq-wins client storage, JSON checkpoints, cache recovery, and unit unload. There is no token-specific history field, mux frame, projector, revision counter, or client fence.
+Both units ride the standard projection lifecycle: history tail baselines, `session/projection` live frames, higher-seq-wins client storage, JSON checkpoints, cache recovery, and unit unload. `tokenUsage` uses `stateVersion` 2, so version 1 checkpoint rows are discarded and refolded from the authoritative log under the per-call accounting semantics. There is no token-specific history field, mux frame, projector, revision counter, or client fence.
 
 The Web `StatsLine` reads both through the standard `useProjection` seat. Window nodes still supply turn and step counts plus LLM and tool wall times — those answer "what is on screen" and are correctly window-scoped. Durable token and context groups remain when compaction leaves no visible assistant step. Cache writes count in billed input and in the cache-hit denominator. A deployment without token-meter drops the token groups; occupancy stays hidden until both pressure and capacity are known.
 
@@ -44,6 +44,10 @@ That cost bought a worse display: occupancy went blank after every reconnect and
 
 **Publish usage only with final assistant messages.** A request that reports a usage chunk and then fails would lose its billing.
 
+**Use `llm/retry` as the attempt boundary.** Rejected because retry policy is an optional plugin event emitted after the provider-neutral finish event. A durable finish with an `error` or `aborted` reason closes the attempt for every recovery implementation without coupling token-meter to one policy package.
+
+**Add every usage-bearing event.** Rejected because usage chunks and the final assistant message commonly report the same call. They replace one another within an attempt; only a closed attempt or an independent compaction call starts another addition.
+
 **Resolve capacity inside token-meter.** The package documents itself as independent of model routing and is otherwise a pure reader that never appends to the log. AgentLoop already holds the resolved metadata where the header is written.
 
 **Extend the `session.models` RPC with capacity.** The handler already resolves and discards it, so the field is nearly free — but `StatsLine` lives in `ui-conversation` while the model directory lives in `ui-model-selection`, and `ui-conversation` cannot depend on `ui-model-selection`. Delivering it would have required either a second dock entry splitting one text row across two plugins, or a cross-plugin store write.
@@ -52,7 +56,7 @@ That cost bought a worse display: occupancy went blank after every reconnect and
 
 ## Consequences
 
-Token totals stay stable across pagination, compaction, replay, restart, and reconnect, because they are ordinary durable projection state recovered through the generic paths. The cross-stream reordering race is gone by construction rather than fenced.
+Token totals stay stable across pagination, compaction, replay, restart, and reconnect, and include direct compaction calls plus each failed attempt before retry, because they are ordinary durable projection state recovered through the generic paths. The cross-stream reordering race is gone by construction rather than fenced.
 
 Occupancy is approximate in the ways documented above. It is available immediately after restore or reconnect, since both fields are durable, at the cost of describing the last recorded request rather than an exact current boundary.
 
